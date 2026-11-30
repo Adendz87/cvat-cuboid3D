@@ -17,5 +17,6 @@ router.register("settings", views.QualitySettingsViewSet, basename="quality_sett
 
 urlpatterns = [
     # entry point for API
+    path("quality/t11/", include("cvat.apps.quality_control.t11.urls")),
     path("quality/", include(router.urls)),
 ]

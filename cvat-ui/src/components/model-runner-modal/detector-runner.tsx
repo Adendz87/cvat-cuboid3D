@@ -11,6 +11,10 @@ import Text from 'antd/lib/typography/Text';
 import InputNumber from 'antd/lib/input-number';
 import Button from 'antd/lib/button';
 import Switch from 'antd/lib/switch';
+import Tag from 'antd/lib/tag';
+import Radio from 'antd/lib/radio';
+import Checkbox from 'antd/lib/checkbox';
+import Input from 'antd/lib/input';
 import notification from 'antd/lib/notification';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 
@@ -41,6 +45,8 @@ interface Props {
 
 type ServerMapping = Record<string, {
     name: string;
+    id?: number;
+    prompt?: string;
     attributes: Record<string, string>;
     sublabels?: ServerMapping;
 }>;
@@ -52,14 +58,16 @@ export interface AnnotateTaskRequestBody {
     conv_mask_to_poly: boolean;
     threshold?: number;
     roi?: [number, number, number, number];
+    output_shapes?: 'both' | 'mask' | 'rectangle';
 }
 
-function convertMappingToServer(mapping: FullMapping): ServerMapping {
+function convertMappingToServer(mapping: FullMapping, customPrompts?: Record<string, string>): ServerMapping {
     return mapping.reduce<ServerMapping>((acc, [modelLabel, taskLabel, attributesMapping, subMapping]) => (
         {
             ...acc,
             [modelLabel.name]: {
                 name: taskLabel.name,
+                id: (taskLabel as any).id,
                 attributes: attributesMapping.reduce<Record<string, string>>((attrAcc, val) => {
                     if (val[0]?.name && val[1]?.name) {
                         // eslint-disable-next-line no-param-reassign
@@ -67,7 +75,8 @@ function convertMappingToServer(mapping: FullMapping): ServerMapping {
                     }
                     return attrAcc;
                 }, {}),
-                ...(subMapping.length ? { sublabels: convertMappingToServer(subMapping) } : {}),
+                ...(customPrompts && customPrompts[taskLabel.name] ? { prompt: customPrompts[taskLabel.name] } : {}),
+                ...(subMapping.length ? { sublabels: convertMappingToServer(subMapping, customPrompts) } : {}),
             },
         }
     ), {});
@@ -88,6 +97,9 @@ function DetectorRunner(props: Props): JSX.Element {
     const [detectorThreshold, setDetectorThreshold] = useState<number | null>(null);
     const [modelLabels, setModelLabels] = useState<LabelInterface[]>([]);
     const [taskLabels, setTaskLabels] = useState<LabelInterface[]>([]);
+    const [selectedDynamicLabels, setSelectedDynamicLabels] = useState<string[]>([]);
+    const [customPrompts, setCustomPrompts] = useState<Record<string, string>>({});
+    const [outputShapeType, setOutputShapeType] = useState<'both' | 'mask' | 'rectangle'>('both');
     const [regionOfInterest, setRegionOfInterest] = useState<RegionOfInterest>(null);
 
     const model = models.find((_model): boolean => _model.id === modelID);
@@ -101,6 +113,7 @@ function DetectorRunner(props: Props): JSX.Element {
 
     useEffect(() => {
         const converted = labels.map((label) => ({
+            id: label.id,
             name: label.name,
             type: label.type,
             color: label.color,
@@ -110,6 +123,7 @@ function DetectorRunner(props: Props): JSX.Element {
                 values: [...attr.values],
             })),
             sublabels: (label.structure?.sublabels || []).map((sublabel) => ({
+                id: sublabel.id,
                 name: sublabel.name,
                 type: sublabel.type,
                 color: sublabel.color,
@@ -123,14 +137,81 @@ function DetectorRunner(props: Props): JSX.Element {
 
         setTaskLabels(converted);
         if (model) {
-            setModelLabels(model.labels);
-            if (!model.labels.length && model.kind !== ModelKind.REID) {
-                notification.warning({ message: 'This model does not have specified labels' });
+            if (model.dynamic || !model.labels.length) {
+                setModelLabels([]);
+                setSelectedDynamicLabels([]);
+                setCustomPrompts({});
+                setMapping([]);
+            } else {
+                setModelLabels(model.labels);
             }
         } else {
             setModelLabels([]);
+            setSelectedDynamicLabels([]);
+            setCustomPrompts({});
+            setMapping([]);
         }
     }, [labels, model]);
+
+    const onChangeDynamicLabels = (selectedNames: string[]) => {
+        setSelectedDynamicLabels(selectedNames);
+
+        const updatedMapping: FullMapping = selectedNames.map((val) => {
+            const targetLabel = taskLabels.find((l) => l.name === val) || {
+                name: val,
+                type: LabelType.ANY,
+            };
+            return [targetLabel, targetLabel, [], []];
+        });
+        setMapping(updatedMapping);
+    };
+
+    const dynamicTagRender = (props: any) => {
+        const {
+            label, value, closable, onClose,
+        } = props;
+        const taskLabel = taskLabels.find((l) => l.name === value);
+        const color = taskLabel?.color || '#1890ff';
+        const onPreventMouseDown = (event: React.MouseEvent<HTMLSpanElement>) => {
+            event.preventDefault();
+            event.stopPropagation();
+        };
+        return (
+            <Tag
+                color={color}
+                onMouseDown={onPreventMouseDown}
+                closable={closable}
+                onClose={onClose}
+                style={{
+                    marginRight: 4,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    padding: '1px 6px',
+                    borderRadius: 3,
+                }}
+            >
+                <span
+                    style={{
+                        display: 'inline-block',
+                        width: 10,
+                        height: 10,
+                        backgroundColor: color,
+                        borderRadius: 2,
+                        border: '1px solid rgba(255, 255, 255, 0.7)',
+                        marginRight: 4,
+                    }}
+                />
+                <span style={{ fontWeight: 600 }}>{label}</span>
+            </Tag>
+        );
+    };
+
+    const onCustomPromptChange = (labelName: string, prompt: string) => {
+        setCustomPrompts((prev) => ({
+            ...prev,
+            [labelName]: prompt,
+        }));
+    };
 
     useEffect(() => {
         if (!showROI) {
@@ -172,7 +253,108 @@ function DetectorRunner(props: Props): JSX.Element {
                     </Select>
                 </Col>
             </Row>
-            {isDetector && (
+            {isDetector && (model.dynamic || !model.labels.length) ? (
+                <div style={{ marginTop: 16 }}>
+                    <div className='cvat-detector-runner-mapping-header'>
+                        <Text strong>Select Task Labels for SAM3 Inference:</Text>
+                        <CVATTooltip title='Select one or multiple task labels. SAM3 text prompt defaults to the label name, but you can enter custom text prompts if needed without altering the target label ID.'>
+                            <QuestionCircleOutlined className='cvat-info-circle-icon' />
+                        </CVATTooltip>
+                    </div>
+                    {taskLabels.length === 0 ? (
+                        <div style={{ marginTop: 8, padding: 12, backgroundColor: '#fffbe6', border: '1px solid #ffe58f', borderRadius: 4 }}>
+                            <Text type='warning'>This task has no labels configured. Please add labels in Task Settings before running Automatic Annotation.</Text>
+                        </div>
+                    ) : (
+                        <>
+                            <div style={{ marginTop: 8 }}>
+                                <Select
+                                    mode='multiple'
+                                    placeholder='Select one or multiple task labels'
+                                    value={selectedDynamicLabels}
+                                    style={{ width: '100%' }}
+                                    tagRender={dynamicTagRender}
+                                    onChange={onChangeDynamicLabels}
+                                    optionFilterProp='label'
+                                >
+                                    {taskLabels.map((lbl) => (
+                                        <Select.Option key={lbl.id ?? lbl.name} value={lbl.name} label={lbl.name}>
+                                            <div style={{ display: 'flex', alignItems: 'center' }}>
+                                                <span
+                                                    style={{
+                                                        display: 'inline-block',
+                                                        width: 12,
+                                                        height: 12,
+                                                        backgroundColor: lbl.color,
+                                                        borderRadius: 2,
+                                                        border: '1px solid rgba(0, 0, 0, 0.25)',
+                                                        marginRight: 8,
+                                                    }}
+                                                />
+                                                <Text strong>{lbl.name}</Text>
+                                            </div>
+                                        </Select.Option>
+                                    ))}
+                                </Select>
+                            </div>
+                            {selectedDynamicLabels.length > 0 && (
+                                <div style={{ marginTop: 10 }}>
+                                    <Text type='secondary' style={{ fontSize: 12 }}>
+                                        Custom text prompts (optional, defaults to label name):
+                                    </Text>
+                                    <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                        {selectedDynamicLabels.map((lbl) => (
+                                            <Input
+                                                key={lbl}
+                                                size='small'
+                                                addonBefore={
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                                                        <span
+                                                            style={{
+                                                                display: 'inline-block',
+                                                                width: 10,
+                                                                height: 10,
+                                                                backgroundColor: taskLabels.find((l) => l.name === lbl)?.color,
+                                                                borderRadius: 2,
+                                                                marginRight: 6,
+                                                            }}
+                                                        />
+                                                        {lbl}:
+                                                    </span>
+                                                }
+                                                placeholder={`Prompt: ${lbl}`}
+                                                value={customPrompts[lbl] || ''}
+                                                onChange={(e) => onCustomPromptChange(lbl, e.target.value)}
+                                            />
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                            {!selectedDynamicLabels.length && (
+                                <div style={{ marginTop: 6 }}>
+                                    <Text type='warning'>Please select at least one label before running automatic annotation.</Text>
+                                </div>
+                            )}
+                        </>
+                    )}
+                    <div style={{ marginTop: 16 }}>
+                        <Text strong>Output Shape Type:</Text>
+                        <CVATTooltip title='Choose whether to generate segmentation masks, bounding boxes, or both (grouped together).'>
+                            <QuestionCircleOutlined className='cvat-info-circle-icon' style={{ marginLeft: 4 }} />
+                        </CVATTooltip>
+                        <div style={{ marginTop: 6 }}>
+                            <Radio.Group
+                                value={outputShapeType}
+                                onChange={(e) => setOutputShapeType(e.target.value)}
+                            >
+                                <Radio value='both'>Both (Mask + BBox)</Radio>
+                                <Radio value='mask'>Mask / Polygon only</Radio>
+                                <Radio value='rectangle'>Bounding Box only</Radio>
+                            </Radio.Group>
+                        </div>
+                    </div>
+                </div>
+            ) : isDetector ? (
                 <div>
                     <div className='cvat-detector-runner-mapping-header'>
                         <Text>Setup mapping between labels and attributes</Text>
@@ -187,7 +369,7 @@ function DetectorRunner(props: Props): JSX.Element {
                         taskLabels={taskLabels}
                     />
                 </div>
-            )}
+            ) : null}
             {isDetector && (
                 <div className='cvat-detector-runner-threshold-wrapper'>
                     <div>
@@ -290,13 +472,14 @@ function DetectorRunner(props: Props): JSX.Element {
                         type='primary'
                         onClick={() => {
                             if (!model) return;
-                            const serverMapping = convertMappingToServer(mapping);
+                            const serverMapping = convertMappingToServer(mapping, customPrompts);
                             if (model.kind === ModelKind.DETECTOR) {
                                 const body: AnnotateTaskRequestBody = {
                                     type: 'annotate_task',
                                     mapping: serverMapping,
                                     cleanup,
                                     conv_mask_to_poly: convertMasksToPolygons,
+                                    output_shapes: outputShapeType,
                                     ...(detectorThreshold !== null ? { threshold: detectorThreshold } : {}),
                                     ...(regionOfInterest ? { roi: regionOfInterest } : {}),
                                 };

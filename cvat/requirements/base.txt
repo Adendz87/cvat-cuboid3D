@@ -109,6 +109,8 @@ drf-spectacular==0.29.0
     # via -r cvat/requirements/base.in
 durationpy==0.11
     # via kubernetes
+fakeredis==2.40.0
+    # via -r cvat/requirements/base.in
 fonttools==4.58.4
     # via matplotlib
 freezegun==1.5.2
@@ -134,6 +136,8 @@ google-resumable-media==2.7.2
     # via google-cloud-storage
 googleapis-common-protos==1.70.0
     # via google-api-core
+grpcio==1.85.1
+    # via -r cvat/requirements/base.in
 h5py==3.14.0
     # via datumaro
 idna==3.10
@@ -322,6 +326,8 @@ six==1.17.0
     # via
     #   kubernetes
     #   python-dateutil
+sortedcontainers==2.4.0
+    # via -r cvat/requirements/base.in
 sqlparse==0.6.0
     # via django
 tabulate==0.9.0

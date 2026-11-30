@@ -253,6 +253,10 @@ class LambdaFunction:
         self.version = int(meta_anno.get("version", "1"))
         self.help_message = meta_anno.get("help_message", "")
         self.gateway = gateway
+        self.dynamic = (
+            meta_anno.get("dynamic", "").lower() in ["true", "1"]
+            or (self.kind == FunctionKind.DETECTOR and not self.labels)
+        )
 
         if "supported_shape_types" in meta_anno:
             self.supported_shape_types = [
@@ -278,6 +282,7 @@ class LambdaFunction:
             "description": self.description,
             "name": self.name,
             "version": self.version,
+            "dynamic": self.dynamic,
         }
 
         if self.kind is FunctionKind.INTERACTOR:
@@ -338,8 +343,15 @@ class LambdaFunction:
 
         model_labels = self.labels
         task_labels = db_task.get_labels(prefetch=True)
+        if self.dynamic:
+            model_labels = [
+                {"name": l.name, "type": "any", "attributes": []}
+                for l in task_labels
+            ]
 
         def labels_compatible(model_label: dict, task_label: Label) -> bool:
+            if self.dynamic:
+                return True
             model_type = model_label["type"]
             db_type = task_label.type
             compatible_types = [[ShapeType.MASK, ShapeType.POLYGON]]
@@ -386,7 +398,9 @@ class LambdaFunction:
         def update_mapping(_mapping, _model_labels, _db_labels):
             copy = deepcopy(_mapping)
             for model_label_name, mapping_item in copy.items():
-                md_label = next(filter(lambda x: x["name"] == model_label_name, _model_labels))
+                md_label = next(filter(lambda x: x["name"] == model_label_name, _model_labels), None)
+                if md_label is None and self.dynamic:
+                    md_label = {"name": model_label_name, "type": "any", "attributes": []}
                 db_label = next(filter(lambda x: x.name == mapping_item["name"], _db_labels))
                 mapping_item.setdefault("attributes", {})
                 mapping_item["md_label"] = md_label
@@ -420,9 +434,12 @@ class LambdaFunction:
                 try:
                     md_label = next(x for x in _model_labels if x["name"] == model_label_name)
                 except StopIteration:
-                    raise ValidationError(
-                        f'Invalid mapping. Unknown model label "{model_label_name}"'
-                    )
+                    if self.dynamic:
+                        md_label = {"name": model_label_name, "type": "any", "attributes": []}
+                    else:
+                        raise ValidationError(
+                            f'Invalid mapping. Unknown model label "{model_label_name}"'
+                        )
 
                 try:
                     db_label = next(x for x in _db_labels if x.name == db_label_name)
@@ -452,11 +469,12 @@ class LambdaFunction:
                     )
 
         if not mapping:
-            mapping = make_default_mapping(model_labels, task_labels)
+            if not self.dynamic:
+                mapping = make_default_mapping(model_labels, task_labels)
         else:
-            validate_labels_mapping(mapping, self.labels, task_labels)
+            validate_labels_mapping(mapping, model_labels, task_labels)
 
-        mapping = update_mapping(mapping, self.labels, task_labels)
+        mapping = update_mapping(mapping, model_labels, task_labels)
 
         # Check job frame boundaries
         if db_job:
@@ -491,7 +509,32 @@ class LambdaFunction:
                 image = self._get_image(db_task, frame)
 
         if self.kind == FunctionKind.DETECTOR:
-            payload.update({"image": image})
+            # Include the label names that are actively mapped so the Nuclio
+            # function can use them as text prompts (e.g. for SAM3 detector).
+            # If the model is dynamic, only run the user-selected labels.
+            text_labels = []
+            prompts_map = {}
+            for k, v in mapping.items():
+                if isinstance(v, dict) and "name" in v:
+                    task_label_name = v["name"]
+                    text_labels.append(task_label_name)
+                    # Custom prompt if provided, else defaults to task label name
+                    prompts_map[task_label_name] = v.get("prompt") or task_label_name
+
+            if not text_labels:
+                raise ValidationError(
+                    "No labels selected for automatic annotation. Please select at least one label.",
+                    code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            output_shapes = data.get("output_shapes", "both")
+
+            payload.update({
+                "image": image,
+                "labels": text_labels,
+                "prompts": prompts_map,
+                "output_shapes": output_shapes,
+            })
         elif self.kind == FunctionKind.INTERACTOR:
             point_dx = -roi["xtl"] if roi else 0
             point_dy = -roi["ytl"] if roi else 0
@@ -638,7 +681,17 @@ class LambdaFunction:
             for item in response:
                 item_label = item["label"]
                 if item_label not in mapping:
-                    continue
+                    match_key = next(
+                        (
+                            k
+                            for k, v in mapping.items()
+                            if isinstance(v, dict) and v.get("name") == item_label
+                        ),
+                        None,
+                    )
+                    if not match_key:
+                        continue
+                    item_label = match_key
                 db_label = mapping[item_label]["db_label"]
                 item["label"] = db_label.name
                 item["attributes"] = transform_attributes(
@@ -757,6 +810,7 @@ class LambdaQueue:
         *,
         job: int | None = None,
         roi: list | None = None,
+        output_shapes: str | None = None,
     ) -> LambdaJob:
         queue = self._get_queue()
         rq_id = RequestId(
@@ -805,6 +859,7 @@ class LambdaQueue:
                         "mapping": mapping,
                         "max_distance": max_distance,
                         "roi": roi,
+                        "output_shapes": output_shapes,
                     },
                     depends_on=define_dependent_job(queue, user_id),
                     result_ttl=self.RESULT_TTL.total_seconds(),
@@ -1069,6 +1124,7 @@ class LambdaJob:
         *,
         db_job: Job | None = None,
         roi: list | None = None,
+        output_shapes: str | None = None,
     ) -> int:
         collector = DetectionResultCollector(db_task, db_job)
         invocation_count = 0
@@ -1090,6 +1146,7 @@ class LambdaJob:
                     "threshold": threshold,
                     "conv_mask_to_poly": conv_mask_to_poly,
                     "roi": roi,
+                    "output_shapes": output_shapes,
                 },
                 converter=converter,
             )
@@ -1273,6 +1330,7 @@ class LambdaJob:
                 kwargs.get("conv_mask_to_poly"),
                 db_job=db_job,
                 roi=kwargs.get("roi"),
+                output_shapes=kwargs.get("output_shapes"),
             )
         elif function.kind == FunctionKind.REID:
             count = cls._call_reid(
@@ -1514,6 +1572,7 @@ class RequestViewSet(viewsets.ViewSet):
             mapping = request_data.get("mapping")
             max_distance = request_data.get("max_distance")
             roi = request_data.get("roi")
+            output_shapes = request_data.get("output_shapes", "both")
         except KeyError as err:
             raise ValidationError(
                 "`{}` lambda function was run ".format(request_data.get("function", "undefined"))
@@ -1558,6 +1617,7 @@ class RequestViewSet(viewsets.ViewSet):
             request,
             job=job,
             roi=roi,
+            output_shapes=output_shapes,
         )
 
         handle_function_call(function, job or task, category="batch")

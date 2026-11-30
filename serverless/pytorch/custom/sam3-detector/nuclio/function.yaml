@@ -1,0 +1,46 @@
+# Copyright (C) CVAT.ai Corporation
+#
+# SPDX-License-Identifier: MIT
+
+metadata:
+  name: custom-sam3-detector
+  namespace: cvat
+  annotations:
+    name: SAM3 Auto-Detector (MPS)
+    version: 1
+    type: detector
+    dynamic: 'true'
+    spec: '[]'
+
+spec:
+  description: >
+    Automatic instance segmentation with SAM3 (facebook/sam3) running natively
+    on Apple Silicon MPS. Uses text-prompt inference to segment all instances
+    of dynamically selected CVAT labels.
+  runtime: 'python:3.11'
+  handler: main:handler
+  eventTimeout: 60s
+
+  build:
+    image: cvat.custom.sam3.detector
+    baseImage: gcr.io/iguazio/python:3.11
+
+    directives:
+      preCopy:
+        - kind: RUN
+          value: pip install requests numpy opencv-python-headless --no-cache-dir
+
+  triggers:
+    myHttpTrigger:
+      numWorkers: 2
+      kind: 'http'
+      workerAvailabilityTimeoutMilliseconds: 60000
+      attributes:
+        maxRequestBodySize: 33554432 # 32MB
+
+  platform:
+    attributes:
+      restartPolicy:
+        name: always
+        maximumRetryCount: 3
+      mountMode: volume

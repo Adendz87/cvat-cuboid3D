@@ -13,6 +13,8 @@ class SublabelMappingEntrySerializer(serializers.Serializer):
 
 class LabelMappingEntrySerializer(serializers.Serializer):
     name = serializers.CharField()
+    id = serializers.IntegerField(required=False)
+    prompt = serializers.CharField(required=False, allow_blank=True)
     attributes = serializers.DictField(child=serializers.CharField(), required=False)
     sublabels = serializers.DictField(
         child=SublabelMappingEntrySerializer(),
@@ -47,6 +49,12 @@ class FunctionCallRequestSerializer(serializers.Serializer):
         child=LabelMappingEntrySerializer(),
         required=False,
         help_text="Label mapping from the model to the task labels",
+    )
+    output_shapes = serializers.ChoiceField(
+        choices=["both", "mask", "rectangle"],
+        required=False,
+        default="both",
+        help_text="Shape types to generate: 'both', 'mask', or 'rectangle'",
     )
     roi = serializers.ListField(
         child=serializers.IntegerField(),

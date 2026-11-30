@@ -1,0 +1,46 @@
+# Copyright (C) CVAT.ai Corporation
+#
+# SPDX-License-Identifier: MIT
+
+metadata:
+  name: custom-sam3-interactor
+  namespace: cvat
+  annotations:
+    name: SAM3 (MPS)
+    version: 1
+    type: interactor
+    spec:
+    min_pos_points: 0
+    min_neg_points: 0
+    startswith_box_optional: true
+    help_message: Segment Anything Model 3 — bounding box prompting via PyTorch MPS on Mac
+
+spec:
+  description: Interactive object segmentation with SAM3 (facebook/sam3) running natively on Apple MPS
+  runtime: 'python:3.11'
+  handler: main:handler
+  eventTimeout: 30s
+
+  build:
+    image: cvat.custom.sam3.interactor
+    baseImage: gcr.io/iguazio/python:3.11
+
+    directives:
+      preCopy:
+        - kind: RUN
+          value: pip install requests --no-cache-dir
+
+  triggers:
+    myHttpTrigger:
+      numWorkers: 2
+      kind: 'http'
+      workerAvailabilityTimeoutMilliseconds: 10000
+      attributes:
+        maxRequestBodySize: 33554432 # 32MB
+
+  platform:
+    attributes:
+      restartPolicy:
+        name: always
+        maximumRetryCount: 3
+      mountMode: volume

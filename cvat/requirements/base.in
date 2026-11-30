@@ -51,6 +51,9 @@ python-logstash-async==4.1.0
 python-rapidjson>=1.20
 redis~=8.1
 requests~=2.34
+grpcio==1.85.1
+fakeredis==2.40.0
+sortedcontainers==2.4.0
 rq-scheduler==0.13.1
 rq==1.16.0
 Shapely~=2.2

@@ -38,6 +38,10 @@ export default class MLModel {
         return this.serialized.description;
     }
 
+    public get dynamic(): boolean {
+        return Boolean(this.serialized.dynamic);
+    }
+
     public get kind(): ModelKind {
         return this.serialized.kind;
     }

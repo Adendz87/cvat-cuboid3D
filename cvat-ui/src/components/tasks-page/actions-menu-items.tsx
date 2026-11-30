@@ -114,6 +114,12 @@ export default function TaskActionsItems(menuItemsData: MenuItemsData, taskMenuP
     }, 70]);
 
     menuItems.push([{
+        key: 'quality_assessment',
+        label: withCount('Quality Assessment (T11)', 'quality_assessment', `/tasks/${taskId}/quality-assessment`),
+        disabled: isDisabled('quality_assessment'),
+    }, 72]);
+
+    menuItems.push([{
         key: 'consensus_management',
         label: withCount('Consensus management', 'consensus_management', `/tasks/${taskId}/consensus`),
         disabled: isDisabled('consensus_management'),
